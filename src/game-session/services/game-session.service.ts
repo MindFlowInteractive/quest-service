@@ -12,6 +12,7 @@ import { PlayerEventsService } from '../../player-events/player-events.service';
 import { PuzzleVersionService } from '../../puzzles/services/puzzle-version.service';
 import { WEBHOOK_INTERNAL_EVENTS } from '../../webhooks/webhook.constants';
 import { CacheService } from '../../cache/services/cache.service';
+import { PlaytimeLimitService } from './playtime-limit.service';
 
 const SUSPENDED_KEY = (id: string) => `session:suspended:${id}`;
 const graceWindowSecs = () =>
@@ -26,9 +27,12 @@ export class GameSessionService {
     private readonly puzzleVersionService: PuzzleVersionService,
     private readonly eventEmitter: EventEmitter2,
     private readonly cacheService: CacheService,
+    private readonly playtimeLimitService: PlaytimeLimitService,
   ) {}
 
   async create(userId: string, puzzleId?: string) {
+    await this.playtimeLimitService.assertCanStartSession(userId);
+
     // Resolve the current puzzle version id (if a puzzle is specified)
     let puzzleVersionId: string | undefined;
     if (puzzleId) {
@@ -62,12 +66,26 @@ export class GameSessionService {
   }
 
   async updateState(sessionId: string, partialState: Record<string, any>) {
-    const session = await this.sessionRepo.findOneBy({ id: sessionId });
+    let session = await this.sessionRepo.findOneBy({ id: sessionId });
     if (!session) throw new NotFoundException('Session not found');
+
+    if (
+      Object.keys(partialState).length > 0 &&
+      session.status === 'IN_PROGRESS'
+    ) {
+      session = await this.recordActivityOrThrow(
+        session.id,
+        session.userId,
+        new Date(),
+      );
+    }
 
     session.state = { ...session.state, ...partialState };
     session.lastActiveAt = new Date();
-    if (Object.keys(partialState).length > 0) {
+    if (
+      Object.keys(partialState).length > 0 &&
+      session.status !== 'IN_PROGRESS'
+    ) {
       session.lastHeartbeatAt = session.lastActiveAt;
     }
 
@@ -81,22 +99,28 @@ export class GameSessionService {
       throw new ForbiddenException('Session is not active');
     }
 
-    const now = new Date();
-    session.lastActiveAt = now;
-    session.lastHeartbeatAt = now;
-    return this.sessionRepo.save(session);
+    return this.recordActivityOrThrow(session.id, session.userId, new Date());
   }
 
   async resume(userId: string) {
-    return this.sessionRepo.findOne({
+    const session = await this.sessionRepo.findOne({
       where: { userId, status: 'IN_PROGRESS' },
     });
+    if (session) await this.playtimeLimitService.assertCanStartSession(userId);
+    return session;
   }
 
   async end(sessionId: string, status: 'COMPLETED' | 'ABANDONED') {
-    const session = await this.sessionRepo.findOneBy({ id: sessionId });
+    let session = await this.sessionRepo.findOneBy({ id: sessionId });
     if (!session) throw new NotFoundException('Session not found');
 
+    if (session.status === 'IN_PROGRESS') {
+      session = await this.recordActivityOrThrow(
+        session.id,
+        session.userId,
+        new Date(),
+      );
+    }
     session.status = status;
     session.lastActiveAt = new Date();
     session.closeReason =
@@ -104,27 +128,7 @@ export class GameSessionService {
 
     const savedSession = await this.sessionRepo.save(session);
 
-    if (status === 'ABANDONED') {
-      await this.playerEventsService.emitPlayerEvent({
-        userId: savedSession.userId,
-        sessionId: savedSession.id,
-        eventType: 'puzzle.abandoned',
-        payload: {
-          sessionId: savedSession.id,
-          reason: 'session ended as abandoned',
-          endedAt: savedSession.lastActiveAt,
-        },
-      });
-    }
-
-    this.eventEmitter.emit(WEBHOOK_INTERNAL_EVENTS.sessionEnded, {
-      sessionId: savedSession.id,
-      userId: savedSession.userId,
-      puzzleId: savedSession.puzzleId,
-      status: savedSession.status,
-      endedAt: savedSession.lastActiveAt.toISOString(),
-    });
-
+    await this.publishSessionEnded(savedSession);
     return savedSession;
   }
 
@@ -137,9 +141,16 @@ export class GameSessionService {
   }
 
   async suspend(sessionId: string) {
-    const session = await this.sessionRepo.findOneBy({ id: sessionId });
+    let session = await this.sessionRepo.findOneBy({ id: sessionId });
     if (!session) throw new NotFoundException('Session not found');
 
+    if (session.status === 'IN_PROGRESS') {
+      session = await this.recordActivityOrThrow(
+        session.id,
+        session.userId,
+        new Date(),
+      );
+    }
     session.status = 'SUSPENDED';
     session.suspendedAt = new Date();
     session.lastActiveAt = new Date();
@@ -168,6 +179,8 @@ export class GameSessionService {
       );
     }
 
+    await this.playtimeLimitService.assertCanStartSession(userId);
+
     // Restore state from Redis snapshot (falls back to DB state if cache miss)
     const snapshot = await this.cacheService.get<Record<string, any>>(
       SUSPENDED_KEY(sessionId),
@@ -186,5 +199,48 @@ export class GameSessionService {
 
   async getSuspendedSessions(userId: string) {
     return this.sessionRepo.find({ where: { userId, status: 'SUSPENDED' } });
+  }
+
+  private async recordActivityOrThrow(
+    sessionId: string,
+    userId: string,
+    now: Date,
+  ): Promise<GameSession> {
+    const result = await this.playtimeLimitService.recordActivity(
+      sessionId,
+      userId,
+      now,
+    );
+    if (result.limitReached) {
+      await this.publishSessionEnded(result.session);
+      throw new ForbiddenException('Daily playtime limit reached');
+    }
+    return result.session;
+  }
+
+  private async publishSessionEnded(session: GameSession): Promise<void> {
+    if (session.status === 'ABANDONED') {
+      await this.playerEventsService.emitPlayerEvent({
+        userId: session.userId,
+        sessionId: session.id,
+        eventType: 'puzzle.abandoned',
+        payload: {
+          sessionId: session.id,
+          reason:
+            session.closeReason === 'PLAYTIME_LIMIT'
+              ? 'daily playtime limit reached'
+              : 'session ended as abandoned',
+          endedAt: session.lastActiveAt,
+        },
+      });
+    }
+
+    this.eventEmitter.emit(WEBHOOK_INTERNAL_EVENTS.sessionEnded, {
+      sessionId: session.id,
+      userId: session.userId,
+      puzzleId: session.puzzleId,
+      status: session.status,
+      endedAt: session.lastActiveAt.toISOString(),
+    });
   }
 }
