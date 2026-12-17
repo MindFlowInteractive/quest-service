@@ -14,26 +14,37 @@ import { ListsModule } from '@/lists/lists.module';
 import { AppController } from '@/app.controller';
 import { AppService } from '@/app.service';
 
-@Module({
-  imports: [
-    ConfigModule.forRoot({
-      isGlobal: true,
-      envFilePath: '.env',
+const INFRASTRUCTURE_MODULES = [
+  ConfigModule.forRoot({
+    isGlobal: true,
+    envFilePath: ['.env.local', '.env'],
+    cache: true,
+    expandVariables: true,
+  }),
+  TypeOrmModule.forRootAsync({
+    useFactory: () => ({
+      ...AppDataSource.options,
+      autoLoadEntities: true,
+      retryAttempts: Number(process.env.DB_RETRY_ATTEMPTS ?? 3),
+      retryDelay: Number(process.env.DB_RETRY_DELAY_MS ?? 1000),
     }),
-    TypeOrmModule.forRoot(AppDataSource.options),
-    SharedModule,
-    EventSubscriberModule,
-    FriendsModule,
-    LeaderboardsModule,
-    RoomsModule,
-    GatewayModule,
-    BookmarksModule,
-    ListsModule,
-  ],
+  }),
+  SharedModule,
+  EventSubscriberModule,
+  GatewayModule,
+];
+
+const FEATURE_MODULES = [
+  FriendsModule,
+  LeaderboardsModule,
+  RoomsModule,
+  BookmarksModule,
+  ListsModule,
+];
+
+@Module({
+  imports: [...INFRASTRUCTURE_MODULES, ...FEATURE_MODULES],
   controllers: [AppController],
-  providers: [
-    AppService,
-    ServiceRegistrationService,
-  ],
+  providers: [AppService, ServiceRegistrationService],
 })
 export class AppModule {}
