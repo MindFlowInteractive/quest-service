@@ -52,8 +52,9 @@ export class AuthService {
   async generateTokens(user: User) {
     const payload: JwtPayload = {
       sub: user.id,
-      email: user.email,
+      email: user.email ?? '',
       roles: user.role ? [user.role.name] : [],
+      isGuest: !!(user as any).isGuest,
     };
 
     const accessToken = this.jwtService.sign(payload, {
@@ -78,7 +79,7 @@ export class AuthService {
   }
 
   async register(registerUserDto: RegisterUserDto) {
-    const { email, password, roleName } = registerUserDto;
+    const { email, password, roleName, ageBand } = registerUserDto as any;
 
     const existingUser = await this.usersRepository.findOne({
       where: { email },
@@ -108,7 +109,8 @@ export class AuthService {
       isVerified: false,
       verificationToken,
       role,
-    });
+      ageBand: ageBand || null,
+    } as any);
 
     await this.usersRepository.save(user);
 
@@ -141,6 +143,7 @@ export class AuthService {
         'password',
         'isVerified',
         'isTwoFactorEnabled',
+        'isGuest',
         'role',
       ], // Explicitly select password and 2FA status
       relations: ['role'],
@@ -152,6 +155,12 @@ export class AuthService {
       !(await this.comparePasswords(password, user.password))
     ) {
       throw new UnauthorizedException('Invalid credentials.');
+    }
+
+    if ((user as any).isGuest) {
+      throw new UnauthorizedException(
+        'Guest accounts cannot log in with a password. Please upgrade your account.',
+      );
     }
 
     if (!user.isVerified) {
@@ -345,7 +354,17 @@ export class AuthService {
       where: { id: userId },
       relations: ['role'],
     });
-    if (!user || !user.isVerified) {
+    if (!user) {
+      return null;
+    }
+    // Guests are allowed to authenticate via JWT while their guest session is active.
+    if ((user as any).isGuest) {
+      if (user.guestExpiresAt && user.guestExpiresAt < new Date()) {
+        return null;
+      }
+      return user;
+    }
+    if (!user.isVerified) {
       return null;
     }
     return user;

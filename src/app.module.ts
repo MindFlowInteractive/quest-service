@@ -21,6 +21,7 @@ import { AdminModule } from './admin/admin.module';
 import { LiveStreamingModule } from './live-streaming/live-streaming.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { QuestsModule } from './quests/quests.module';
+import { GuestAccountsModule } from './guest-accounts/guest-accounts.module';
 
 @Module({
   imports: [
@@ -67,6 +68,7 @@ import { QuestsModule } from './quests/quests.module';
     LiveStreamingModule,
     SubscriptionsModule,
     QuestsModule,
+    GuestAccountsModule,
   ],
 })
 export class AppModule {}

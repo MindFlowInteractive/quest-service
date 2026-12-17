@@ -15,6 +15,9 @@ import {
   ApiResponse,
   ApiBearerAuth,
 } from '@nestjs/swagger';
+import { AgeGatingGuard } from '../compliance/age-gating.guard';
+import { RequireAgeFeature } from '../compliance/age-gating.decorator';
+import { AgeRestrictedFeature } from '../compliance/age-gating.policy';
 import { BattlePassService } from './battle-pass.service';
 import {
   CreateBattlePassDto,
@@ -110,6 +113,8 @@ export class BattlePassController {
   // ─── Premium Track ─────────────────────────────────────────────────────────
 
   @Post(':id/purchase-premium')
+  @UseGuards(AgeGatingGuard)
+  @RequireAgeFeature(AgeRestrictedFeature.PURCHASES)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Purchase the premium track with retroactive rewards' })
   @ApiResponse({ status: 200, description: 'Premium purchased; retroactive rewards granted' })

@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import { User } from '../auth/entities/user.entity';
+import { isFeatureAllowed, AgeRestrictedFeature } from '../compliance/age-gating.policy';
 
 import {
   LiveStream,
@@ -66,6 +68,8 @@ export class LiveStreamingService {
     private readonly chatRepo: Repository<StreamChatMessage>,
     @InjectRepository(StreamModerationAction)
     private readonly moderationRepo: Repository<StreamModerationAction>,
+    @InjectRepository(User)
+    private readonly usersRepo: Repository<User>,
   ) {}
 
   // ─── Stream lifecycle ──────────────────────────────────────────────────────
@@ -245,6 +249,10 @@ export class LiveStreamingService {
     const stream = await this.requireStream(streamId);
     if (stream.status !== LiveStreamStatus.LIVE) {
       throw new BadRequestException('Chat is only open on a live stream');
+    }
+    const author = await this.usersRepo.findOne({ where: { id: authorId } as any });
+    if (author && !isFeatureAllowed((author as any).ageBand, AgeRestrictedFeature.CHAT)) {
+      throw new ForbiddenException('Chat is not available for this age band.');
     }
     await this.requireNotBlocked(streamId, authorId);
 

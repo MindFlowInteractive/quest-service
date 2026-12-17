@@ -1,5 +1,11 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, MinLength, IsOptional } from 'class-validator';
+import { IsEmail, IsString, MinLength, IsOptional, IsEnum } from 'class-validator';
+
+export enum AgeBand {
+  UNDER_13 = 'UNDER_13',
+  AGE_13_17 = 'AGE_13_17',
+  AGE_18_PLUS = 'AGE_18_PLUS',
+}
 
 export class RegisterUserDto {
   @ApiProperty({
@@ -25,4 +31,14 @@ export class RegisterUserDto {
   @IsOptional()
   @IsString()
   roleName?: string; // Optional: for initial role assignment, e.g., 'user'
+
+  @ApiProperty({
+    example: 'AGE_18_PLUS',
+    description: 'Age band captured at sign-up for compliance gating',
+    required: false,
+    enum: AgeBand,
+  })
+  @IsOptional()
+  @IsEnum(AgeBand)
+  ageBand?: AgeBand;
 }

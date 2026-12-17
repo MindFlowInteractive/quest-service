@@ -9,6 +9,7 @@ import {
   UseInterceptors,
   UploadedFile,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { fileFilter } from '../common/validators/file-upload.validator';
@@ -16,6 +17,10 @@ import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { PageOptionsDto } from '../common/pagination';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AgeGatingGuard } from '../compliance/age-gating.guard';
+import { RequireAgeFeature } from '../compliance/age-gating.decorator';
+import { AgeRestrictedFeature } from '../compliance/age-gating.policy';
 
 type UploadedFile = {
   originalname: string;
@@ -52,6 +57,8 @@ export class UsersController {
 
   // Example: File upload with validation (avatar upload)
   @Post('avatar')
+  @UseGuards(JwtAuthGuard, AgeGatingGuard)
+  @RequireAgeFeature(AgeRestrictedFeature.USER_GENERATED_CONTENT)
   @UseInterceptors(
     FileInterceptor('file', {
       fileFilter: fileFilter(
