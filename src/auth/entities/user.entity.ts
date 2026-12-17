@@ -1,4 +1,5 @@
 import {
+  Index,
   Entity,
   PrimaryGeneratedColumn,
   Column,
@@ -17,8 +18,8 @@ export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ unique: true })
-  email: string;
+  @Column({ unique: true, nullable: true })
+  email?: string;
 
   @Column({ select: false }) // Do not select password by default
   password?: string; // Optional for OAuth users
@@ -73,4 +74,20 @@ export class User {
 
   @Column({ default: false })
   isTwoFactorEnabled: boolean;
+
+  // Guest account fields
+  @Column({ default: false })
+  @Index()
+  isGuest: boolean;
+
+  @Column({ type: 'timestamp with time zone', nullable: true })
+  @Index()
+  guestExpiresAt?: Date;
+
+  @Column({ type: 'timestamp with time zone', nullable: true })
+  guestUpgradedAt?: Date;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  @Index()
+  ageBand?: string;
 }

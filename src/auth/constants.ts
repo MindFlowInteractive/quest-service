@@ -16,4 +16,5 @@ export enum UserRole {
   USER = 'user',
   MODERATOR = 'moderator',
   ANALYST = 'analyst',
+  GUEST = 'guest',
 }

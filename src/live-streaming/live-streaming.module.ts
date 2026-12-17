@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { User } from '../auth/entities/user.entity';
 
 import { LiveStream } from './entities/live-stream.entity';
 import { StreamViewer } from './entities/stream-viewer.entity';
@@ -16,6 +17,7 @@ import { LiveStreamingGateway } from './gateways/live-streaming.gateway';
       StreamViewer,
       StreamChatMessage,
       StreamModerationAction,
+      User,
     ]),
   ],
   controllers: [LiveStreamingController],
