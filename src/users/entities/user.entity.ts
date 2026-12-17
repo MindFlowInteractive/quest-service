@@ -2,9 +2,6 @@ import {
   Entity,
   PrimaryGeneratedColumn,
   Column,
-  CreateDateColumn,
-  UpdateDateColumn,
-  DeleteDateColumn,
   Index,
   OneToMany,
   OneToOne, // Added OneToOne import
@@ -47,6 +44,12 @@ export class User {
 
   @Column({ type: 'varchar', length: 50, nullable: true })
   country?: string;
+
+  @Column({ type: 'varchar', length: 64, default: 'UTC' })
+  timezone: string;
+
+  @Column({ type: 'int', nullable: true })
+  dailyPlaytimeLimitMinutes: number | null;
 
   @Column({ type: 'varchar', length: 20, default: 'active' })
   @Index()

@@ -1,4 +1,10 @@
-import { IsEmail, IsString, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsOptional,
+  IsString,
+  IsTimeZone,
+  MinLength,
+} from 'class-validator';
 import { IsSafeString, IsStrongPassword, Trim } from '../../validators';
 
 export class CreateUserDto {
@@ -16,6 +22,10 @@ export class CreateUserDto {
   @IsString()
   @IsStrongPassword()
   password: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string;
 
   @IsString()
   @IsSafeString()

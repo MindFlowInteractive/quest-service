@@ -10,10 +10,34 @@ import { PlayerEventsService } from '../player-events/player-events.service';
 import { PuzzleVersionService } from '../puzzles/services/puzzle-version.service';
 import { CacheService } from '../cache/services/cache.service';
 import { NotificationService } from '../notifications/notification.service';
+import { PlaytimeLimitService } from './services/playtime-limit.service';
 
 const SESSION_ID = 'session-uuid-1';
 const USER_ID = 'user-uuid-1';
 const GRACE_SECS = 300;
+
+type MockCache = {
+  get: jest.Mock<Promise<unknown>, [string]>;
+  set: jest.Mock<Promise<void>, [string, unknown, { ttl?: number }]>;
+  delete: jest.Mock<Promise<void>, [string]>;
+};
+
+type MockPlayerEventsService = {
+  emitPlayerEvent: jest.Mock<
+    Promise<unknown>,
+    [Parameters<PlayerEventsService['emitPlayerEvent']>[0]]
+  >;
+};
+
+function makeMockCache(): MockCache {
+  return {
+    get: jest.fn<Promise<unknown>, [string]>(),
+    set: jest
+      .fn<Promise<void>, [string, unknown, { ttl?: number }]>()
+      .mockResolvedValue(undefined),
+    delete: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+  };
+}
 
 function makeSession(overrides: Partial<GameSession> = {}): GameSession {
   return {
@@ -41,24 +65,48 @@ function makeSession(overrides: Partial<GameSession> = {}): GameSession {
 
 function makeMockRepo(session?: GameSession) {
   return {
-    create: jest.fn((d) => d),
-    save: jest.fn((d) => Promise.resolve({ ...d })),
+    create: jest.fn((data: Partial<GameSession>) => data),
+    save: jest.fn((data: GameSession) => Promise.resolve({ ...data })),
     findOneBy: jest.fn(() => Promise.resolve(session ?? null)),
     findOne: jest.fn(() => Promise.resolve(session ?? null)),
     find: jest.fn(() => Promise.resolve(session ? [session] : [])),
-    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    update: jest.fn(
+      (criteria: Record<string, unknown>, changes: Record<string, unknown>) => {
+        void criteria;
+        void changes;
+        return Promise.resolve({ affected: 1 });
+      },
+    ),
   };
 }
 
 describe('Crash Recovery — GameSessionService', () => {
   let service: GameSessionService;
   let repo: ReturnType<typeof makeMockRepo>;
-  let cache: { get: jest.Mock; set: jest.Mock; delete: jest.Mock };
+  let cache: MockCache;
+  let playtimeLimitService: {
+    assertCanStartSession: jest.Mock;
+    recordActivity: jest.Mock;
+  };
 
   beforeEach(async () => {
     const session = makeSession();
     repo = makeMockRepo(session);
-    cache = { get: jest.fn(), set: jest.fn(), delete: jest.fn() };
+    cache = makeMockCache();
+    playtimeLimitService = {
+      assertCanStartSession: jest.fn().mockResolvedValue(undefined),
+      recordActivity: jest.fn((sessionId: string, userId: string, now: Date) =>
+        Promise.resolve({
+          session: makeSession({
+            id: sessionId,
+            userId,
+            lastActiveAt: now,
+            lastHeartbeatAt: now,
+          }),
+          limitReached: false,
+        }),
+      ),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -74,10 +122,22 @@ describe('Crash Recovery — GameSessionService', () => {
         },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
         { provide: CacheService, useValue: cache },
+        { provide: PlaytimeLimitService, useValue: playtimeLimitService },
       ],
     }).compile();
 
     service = module.get<GameSessionService>(GameSessionService);
+  });
+
+  it('refuses to create a session when the account reached its daily cap', async () => {
+    playtimeLimitService.assertCanStartSession.mockRejectedValueOnce(
+      new ForbiddenException('Daily playtime limit reached'),
+    );
+
+    await expect(service.create(USER_ID)).rejects.toThrow(
+      'Daily playtime limit reached',
+    );
+    expect(repo.create).not.toHaveBeenCalled();
   });
 
   describe('suspend()', () => {
@@ -89,11 +149,11 @@ describe('Crash Recovery — GameSessionService', () => {
 
     it('saves a state snapshot to Redis with extended TTL', async () => {
       await service.suspend(SESSION_ID);
-      expect(cache.set).toHaveBeenCalledWith(
+      expect(cache.set).toHaveBeenCalled();
+      expect(cache.set.mock.calls[0]?.[0]).toBe(
         `session:suspended:${SESSION_ID}`,
-        expect.any(Object),
-        expect.objectContaining({ ttl: expect.any(Number) }),
       );
+      expect(cache.set.mock.calls[0]?.[2].ttl).toEqual(expect.any(Number));
     });
 
     it('throws NotFoundException when session does not exist', async () => {
@@ -116,7 +176,12 @@ describe('Crash Recovery — GameSessionService', () => {
 
       expect(result.lastHeartbeatAt).toBeInstanceOf(Date);
       expect(result.lastActiveAt).toEqual(result.lastHeartbeatAt);
-      expect(repo.save).toHaveBeenCalledWith(session);
+      expect(playtimeLimitService.recordActivity).toHaveBeenCalledWith(
+        SESSION_ID,
+        USER_ID,
+        expect.any(Date),
+      );
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
     it('rejects heartbeats for sessions that are not active', async () => {
@@ -136,6 +201,21 @@ describe('Crash Recovery — GameSessionService', () => {
         NotFoundException,
       );
     });
+
+    it('closes the active session and rejects activity at the daily cap', async () => {
+      playtimeLimitService.recordActivity.mockResolvedValueOnce({
+        session: makeSession({
+          status: 'ABANDONED',
+          closeReason: 'PLAYTIME_LIMIT',
+        }),
+        limitReached: true,
+      });
+
+      await expect(service.heartbeat(SESSION_ID)).rejects.toThrow(
+        'Daily playtime limit reached',
+      );
+      expect(repo.save).not.toHaveBeenCalled();
+    });
   });
 
   describe('updateState()', () => {
@@ -150,6 +230,7 @@ describe('Crash Recovery — GameSessionService', () => {
       expect(result.lastActiveAt.getTime()).toBeGreaterThan(
         heartbeatAt.getTime(),
       );
+      expect(playtimeLimitService.recordActivity).not.toHaveBeenCalled();
     });
   });
 
@@ -202,6 +283,17 @@ describe('Crash Recovery — GameSessionService', () => {
       await expect(service.resumeById(SESSION_ID, USER_ID)).rejects.toThrow(
         ForbiddenException,
       );
+    });
+
+    it('does not resume a session after the account reaches its daily cap', async () => {
+      playtimeLimitService.assertCanStartSession.mockRejectedValueOnce(
+        new ForbiddenException('Daily playtime limit reached'),
+      );
+
+      await expect(service.resumeById(SESSION_ID, USER_ID)).rejects.toThrow(
+        'Daily playtime limit reached',
+      );
+      expect(cache.get).not.toHaveBeenCalled();
     });
 
     it('throws ForbiddenException when session belongs to a different user', async () => {
@@ -262,17 +354,22 @@ describe('Crash Recovery — CrashRecoveryJob', () => {
   let job: CrashRecoveryJob;
   let repo: ReturnType<typeof makeMockRepo>;
   let notificationService: { emitPushEvent: jest.Mock };
-  let playerEventsService: { emitPlayerEvent: jest.Mock };
-  let cache: { get: jest.Mock; set: jest.Mock; delete: jest.Mock };
+  let playerEventsService: MockPlayerEventsService;
+  let cache: MockCache;
 
   beforeEach(async () => {
     notificationService = {
       emitPushEvent: jest.fn().mockResolvedValue(undefined),
     };
     playerEventsService = {
-      emitPlayerEvent: jest.fn().mockResolvedValue(undefined),
+      emitPlayerEvent: jest
+        .fn<
+          Promise<unknown>,
+          [Parameters<PlayerEventsService['emitPlayerEvent']>[0]]
+        >()
+        .mockResolvedValue(undefined),
     };
-    cache = { get: jest.fn(), set: jest.fn(), delete: jest.fn() };
+    cache = makeMockCache();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -328,16 +425,17 @@ describe('Crash Recovery — CrashRecoveryJob', () => {
 
     await job.expireSuspendedSessions();
 
-    expect(playerEventsService.emitPlayerEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventType: 'puzzle.abandoned',
-        payload: expect.objectContaining({
-          timePlayed: 7,
-          hintsUsed: 3,
-          progressPercent: 65,
-        }),
-      }),
-    );
+    expect(playerEventsService.emitPlayerEvent).toHaveBeenCalled();
+    expect(
+      playerEventsService.emitPlayerEvent.mock.calls[0]?.[0].eventType,
+    ).toBe('puzzle.abandoned');
+    expect(
+      playerEventsService.emitPlayerEvent.mock.calls[0]?.[0].payload,
+    ).toMatchObject({
+      timePlayed: 7,
+      hintsUsed: 3,
+      progressPercent: 65,
+    });
   });
 
   it('sends a push notification to the player', async () => {
