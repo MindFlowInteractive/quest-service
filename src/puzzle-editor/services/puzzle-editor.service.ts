@@ -10,6 +10,7 @@ import {
   BadRequestException,
   Logger,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, Like, Between } from 'typeorm';
@@ -27,6 +28,7 @@ import { PuzzleEditorActivity } from '../entities/puzzle-editor-activity.entity'
 import { Puzzle } from '../../puzzles/entities/puzzle.entity';
 import { User } from '../../users/entities/user.entity';
 import { PuzzleValidationService } from './puzzle-validation.service';
+import { CreatorSuspensionService } from '../../moderation/services/creator-suspension.service';
 import {
   EditorState,
   EditorComponent,
@@ -51,6 +53,8 @@ export class PuzzleEditorService {
     @InjectRepository(User)
     private userRepository: Repository<User>,
     private validationService: PuzzleValidationService,
+    @Optional()
+    private creatorSuspensionService?: CreatorSuspensionService,
   ) {}
 
   /**
@@ -471,6 +475,8 @@ export class PuzzleEditorService {
         'You can only publish your own puzzle editors',
       );
     }
+
+    await this.creatorSuspensionService?.assertCanPublish(userId);
 
     // Validate puzzle
     const validationResult = await this.validationService.validatePuzzle(
