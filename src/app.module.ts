@@ -22,6 +22,7 @@ import { LiveStreamingModule } from './live-streaming/live-streaming.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { QuestsModule } from './quests/quests.module';
 import { GuestAccountsModule } from './guest-accounts/guest-accounts.module';
+import { ModerationModule } from './moderation/moderation.module';
 
 @Module({
   imports: [
@@ -69,6 +70,7 @@ import { GuestAccountsModule } from './guest-accounts/guest-accounts.module';
     SubscriptionsModule,
     QuestsModule,
     GuestAccountsModule,
+    ModerationModule,
   ],
 })
 export class AppModule {}

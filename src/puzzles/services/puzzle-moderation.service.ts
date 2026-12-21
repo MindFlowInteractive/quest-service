@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, MoreThan, In } from 'typeorm';
 import {
@@ -11,6 +11,7 @@ import {
   SubmitForReviewDto,
 } from '../dto/user-puzzle-submission.dto';
 import { PuzzleValidationService } from './puzzle-validation.service';
+import { CreatorSuspensionService } from '../../moderation/services/creator-suspension.service';
 
 @Injectable()
 export class PuzzleModerationService {
@@ -20,6 +21,8 @@ export class PuzzleModerationService {
     @InjectRepository(UserPuzzleSubmission)
     private readonly submissionRepository: Repository<UserPuzzleSubmission>,
     private readonly validationService: PuzzleValidationService,
+    @Optional()
+    private readonly creatorSuspensionService?: CreatorSuspensionService,
   ) {}
 
   async submitForReview(
@@ -183,6 +186,8 @@ export class PuzzleModerationService {
     submissionId: string,
     userId: string,
   ): Promise<UserPuzzleSubmission> {
+    await this.creatorSuspensionService?.assertCanPublish(userId);
+
     const submission = await this.submissionRepository.findOne({
       where: { id: submissionId, userId },
     });
