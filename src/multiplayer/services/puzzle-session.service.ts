@@ -13,6 +13,7 @@ import { PuzzleSessionMessage } from '../entities/puzzle-session-message.entity'
 import { PuzzleSessionStatus } from '../enums/puzzle-session-status.enum';
 import { PuzzleSessionEventType } from '../enums/puzzle-session-event.enum';
 import { PuzzlePlayerRole } from '../enums/puzzle-player-role.enum';
+import { PuzzlePlayerStatus } from '../enums/puzzle-player-status.enum';
 import { PuzzleSessionPlayerService } from './puzzle-session-player.service';
 import { PuzzleSessionStateService } from './puzzle-session-state.service';
 import { PuzzleSessionPersistenceService } from './puzzle-session-persistence.service';
@@ -22,7 +23,25 @@ import { SubmitSolutionDto } from '../dto/submit-solution.dto';
 import { UpdatePartialSolutionDto } from '../dto/update-solution.dto';
 import { AssignRoleDto } from '../dto/assign-role.dto';
 import { SendMessageDto } from '../dto/send-message.dto';
+import { PuzzleSessionState } from '../interfaces/puzzle-session-state.interface';
 import { evaluateWinCondition } from '../utils/puzzle-session-win-condition';
+import {
+  defaultReconnectGraceSeconds,
+  isSeatHeld,
+  reconnectGraceMs,
+} from '../utils/reconnect-grace';
+
+export interface PuzzleSessionConnectResult {
+  state: PuzzleSessionState;
+  /** True when the player took back a seat held for them after a drop. */
+  rejoined: boolean;
+}
+
+export interface PuzzleSessionSeatReleaseResult {
+  state: PuzzleSessionState;
+  userId: string;
+  promotedLeader: string | null;
+}
 
 @Injectable()
 export class PuzzleSessionService {
@@ -51,6 +70,8 @@ export class PuzzleSessionService {
         requiredSolvedSteps: dto.requiredSolvedSteps ?? [],
         minContributors: dto.minContributors ?? 1,
         requireAllPlayers: dto.requireAllPlayers ?? false,
+        reconnectGraceSeconds:
+          dto.reconnectGraceSeconds ?? defaultReconnectGraceSeconds(),
       }),
     );
 
@@ -97,19 +118,45 @@ export class PuzzleSessionService {
   }
 
   async join(sessionId: string, userId: string) {
-    const session = await this.get(sessionId);
+    return (await this.connect(sessionId, userId)).state;
+  }
 
-    if (
-      session.status === PuzzleSessionStatus.COMPLETED ||
-      session.status === PuzzleSessionStatus.EXPIRED ||
-      session.status === PuzzleSessionStatus.CANCELLED
-    ) {
-      throw new ConflictException('Session is no longer accepting players');
+  /**
+   * Join a session, or take back a seat held after a drop. A player whose
+   * grace period is still running is reconnected with their progress intact;
+   * one whose window has ended has their seat released first and then joins
+   * like anyone else, subject to the player limit.
+   */
+  async connect(
+    sessionId: string,
+    userId: string,
+  ): Promise<PuzzleSessionConnectResult> {
+    const existing = await this.playerService.findPlayer(sessionId, userId);
+    if (existing?.status === PuzzlePlayerStatus.DISCONNECTED) {
+      if (isSeatHeld(existing)) {
+        return {
+          state: await this.reconnect(sessionId, userId),
+          rejoined: true,
+        };
+      }
+      await this.releaseSeat(sessionId, userId);
     }
+
+    return { state: await this.joinNew(sessionId, userId), rejoined: false };
+  }
+
+  private async joinNew(sessionId: string, userId: string) {
+    const session = await this.get(sessionId);
+    this.assertAcceptingPlayers(session);
 
     const count = await this.playerService.countActive(sessionId);
     const existingState = await this.getState(sessionId);
-    const alreadyPresent = Boolean(existingState.players[userId]);
+    // A player whose seat was released (or who left) no longer holds a slot,
+    // so they count against the player limit like a newcomer.
+    const existingPlayer = existingState.players[userId];
+    const alreadyPresent = Boolean(
+      existingPlayer && existingPlayer.status !== PuzzlePlayerStatus.LEFT,
+    );
 
     if (!alreadyPresent && count >= session.maxPlayers) {
       throw new ConflictException('Puzzle session is full');
@@ -144,6 +191,7 @@ export class PuzzleSessionService {
           role: joined.role ?? PuzzlePlayerRole.CONTRIBUTOR,
           contributions: joined.contributions ?? 0,
           contributionPoints: joined.contributionPoints ?? 0,
+          seatHeldUntil: null,
         };
         if (current.status === PuzzleSessionStatus.WAITING) {
           current.status = PuzzleSessionStatus.ACTIVE;
@@ -173,6 +221,7 @@ export class PuzzleSessionService {
 
   async leave(sessionId: string, userId: string) {
     await this.playerService.leave(sessionId, userId);
+    await this.timeoutService.cancelSeatRelease(sessionId, userId);
 
     // If the leader left, promote the earliest remaining player.
     const promoted = await this.ensureLeader(sessionId);
@@ -182,8 +231,9 @@ export class PuzzleSessionService {
       undefined,
       (current) => {
         if (current.players[userId]) {
-          current.players[userId].status = 'LEFT' as any;
+          current.players[userId].status = PuzzlePlayerStatus.LEFT;
           current.players[userId].connected = false;
+          current.players[userId].seatHeldUntil = null;
         }
         if (promoted && current.players[promoted.userId]) {
           current.players[promoted.userId].role = PuzzlePlayerRole.LEADER;
@@ -201,15 +251,24 @@ export class PuzzleSessionService {
     return state;
   }
 
+  /**
+   * A player's connection dropped. Their seat is held for the session's
+   * grace period, after which a queued job releases it.
+   */
   async disconnect(sessionId: string, userId: string) {
-    await this.playerService.disconnect(sessionId, userId);
+    const session = await this.get(sessionId);
+    const graceMs = reconnectGraceMs(session);
+    const seatHeldUntil = new Date(Date.now() + graceMs);
+
+    await this.playerService.disconnect(sessionId, userId, seatHeldUntil);
     const state = await this.stateService.mutate(
       sessionId,
       undefined,
       (current) => {
         if (current.players[userId]) {
-          current.players[userId].status = 'DISCONNECTED' as any;
+          current.players[userId].status = PuzzlePlayerStatus.DISCONNECTED;
           current.players[userId].connected = false;
+          current.players[userId].seatHeldUntil = seatHeldUntil.toISOString();
         }
       },
     );
@@ -217,11 +276,37 @@ export class PuzzleSessionService {
       sessionId,
       PuzzleSessionEventType.PLAYER_DISCONNECTED,
       userId,
+      { seatHeldUntil: seatHeldUntil.toISOString(), graceMs },
     );
+    await this.timeoutService.scheduleSeatRelease(sessionId, userId, graceMs);
     return state;
   }
 
+  /**
+   * Take back a held seat. Only allowed while the grace period is running;
+   * score, progress, role and contributions are restored as they were.
+   */
   async reconnect(sessionId: string, userId: string) {
+    const session = await this.get(sessionId);
+    this.assertAcceptingPlayers(session);
+
+    const existing = await this.playerService.findPlayer(sessionId, userId);
+    if (!existing) {
+      throw new NotFoundException('Player is not part of this session');
+    }
+    if (existing.status === PuzzlePlayerStatus.LEFT) {
+      throw this.seatReleasedError();
+    }
+    if (
+      existing.status === PuzzlePlayerStatus.DISCONNECTED &&
+      !isSeatHeld(existing)
+    ) {
+      await this.releaseSeat(sessionId, userId);
+      throw this.seatReleasedError();
+    }
+
+    const disconnectedAt = existing.disconnectedAt ?? null;
+    await this.timeoutService.cancelSeatRelease(sessionId, userId);
     const player = await this.playerService.reconnect(sessionId, userId);
     const state = await this.stateService.mutate(
       sessionId,
@@ -236,6 +321,7 @@ export class PuzzleSessionService {
           role: player.role ?? PuzzlePlayerRole.CONTRIBUTOR,
           contributions: player.contributions ?? 0,
           contributionPoints: player.contributionPoints ?? 0,
+          seatHeldUntil: null,
         };
       },
     );
@@ -243,8 +329,62 @@ export class PuzzleSessionService {
       sessionId,
       PuzzleSessionEventType.PLAYER_RECONNECTED,
       userId,
+      disconnectedAt
+        ? { offlineMs: Date.now() - new Date(disconnectedAt).getTime() }
+        : undefined,
     );
     return state;
+  }
+
+  /**
+   * Release a dropped player's seat once their grace period has ended. The
+   * slot opens up for new players and, if the dropped player was the leader,
+   * leadership passes to the earliest connected player. Returns null when
+   * there is nothing to release (the player came back or already left).
+   */
+  async releaseSeat(
+    sessionId: string,
+    userId: string,
+  ): Promise<PuzzleSessionSeatReleaseResult | null> {
+    const released = await this.playerService.releaseSeat(sessionId, userId);
+    if (!released) return null;
+
+    const promoted = await this.ensureLeader(sessionId);
+    // A released leader gives up the role so they do not come back as a
+    // second leader if they join again later.
+    const demoted =
+      released.role === PuzzlePlayerRole.LEADER && promoted
+        ? PuzzlePlayerRole.CONTRIBUTOR
+        : null;
+    if (demoted) {
+      await this.playerService.assignRole(sessionId, userId, demoted);
+    }
+
+    await this.getState(sessionId);
+    const state = await this.stateService.mutate(
+      sessionId,
+      undefined,
+      (current) => {
+        if (current.players[userId]) {
+          current.players[userId].status = PuzzlePlayerStatus.LEFT;
+          current.players[userId].connected = false;
+          current.players[userId].seatHeldUntil = null;
+          if (demoted) current.players[userId].role = demoted;
+        }
+        if (promoted && current.players[promoted.userId]) {
+          current.players[promoted.userId].role = PuzzlePlayerRole.LEADER;
+        }
+      },
+    );
+
+    await this.persistence.recordEvent(
+      sessionId,
+      PuzzleSessionEventType.PLAYER_SEAT_RELEASED,
+      userId,
+      promoted ? { promotedLeader: promoted.userId } : undefined,
+    );
+
+    return { state, userId, promotedLeader: promoted?.userId ?? null };
   }
 
   async updatePartialSolution(dto: UpdatePartialSolutionDto, userId: string) {
@@ -320,10 +460,7 @@ export class PuzzleSessionService {
 
         if (player) {
           player.score += correct ? 1 : 0;
-          player.progress = Math.min(
-            100,
-            player.progress + (correct ? 10 : 0),
-          );
+          player.progress = Math.min(100, player.progress + (correct ? 10 : 0));
           player.contributions =
             (player.contributions ?? 0) + (correct ? 1 : 0);
           player.contributionPoints =
@@ -387,9 +524,7 @@ export class PuzzleSessionService {
       throw new ForbiddenException('Only the session leader can assign roles');
     }
 
-    const target = players.find(
-      (player) => player.userId === dto.targetUserId,
-    );
+    const target = players.find((player) => player.userId === dto.targetUserId);
     if (!target) {
       throw new NotFoundException('Player is not part of this session');
     }
@@ -627,11 +762,36 @@ export class PuzzleSessionService {
     );
     if (leader) return leader;
 
+    // Prefer someone who is actually connected over a player whose seat is
+    // only being held.
+    const successor =
+      activePlayers.find(
+        (player) => player.status === PuzzlePlayerStatus.CONNECTED,
+      ) ?? activePlayers[0];
+
     return this.playerService.assignRole(
       sessionId,
-      activePlayers[0].userId,
+      successor.userId,
       PuzzlePlayerRole.LEADER,
     );
+  }
+
+  private assertAcceptingPlayers(session: PuzzleSession) {
+    if (
+      session.status === PuzzleSessionStatus.COMPLETED ||
+      session.status === PuzzleSessionStatus.EXPIRED ||
+      session.status === PuzzleSessionStatus.CANCELLED
+    ) {
+      throw new ConflictException('Session is no longer accepting players');
+    }
+  }
+
+  private seatReleasedError() {
+    return new ConflictException({
+      code: 'RECONNECT_WINDOW_EXPIRED',
+      message:
+        'The reconnect window has ended and the seat was released. Join the session again.',
+    });
   }
 
   private async assertActive(

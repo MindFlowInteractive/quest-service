@@ -1,7 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PuzzleSessionService } from '../services/puzzle-session.service';
 import { PuzzleSessionStatus } from '../enums/puzzle-session-status.enum';
 import { PuzzleSessionEventType } from '../enums/puzzle-session-event.enum';
@@ -83,6 +80,7 @@ describe('PuzzleSessionService - co-operative features', () => {
     };
     playerService = {
       join: jest.fn(),
+      findPlayer: jest.fn().mockResolvedValue(null),
       leave: jest.fn().mockResolvedValue({}),
       getActivePlayers: jest.fn(),
       assignRole: jest.fn(),
@@ -100,6 +98,8 @@ describe('PuzzleSessionService - co-operative features', () => {
     timeoutService = {
       schedule: jest.fn().mockResolvedValue(undefined),
       cancel: jest.fn().mockResolvedValue(undefined),
+      scheduleSeatRelease: jest.fn().mockResolvedValue(undefined),
+      cancelSeatRelease: jest.fn().mockResolvedValue(undefined),
     };
 
     service = new PuzzleSessionService(
@@ -149,9 +149,7 @@ describe('PuzzleSessionService - co-operative features', () => {
       sessionRepo.save.mockImplementation(async (value: any) => value);
 
       playerService.join.mockResolvedValue(player('leader-1'));
-      playerService.getActivePlayers.mockResolvedValue([
-        player('leader-1'),
-      ]);
+      playerService.getActivePlayers.mockResolvedValue([player('leader-1')]);
       playerService.assignRole.mockResolvedValue(
         player('leader-1', { role: PuzzlePlayerRole.LEADER }),
       );
@@ -251,9 +249,7 @@ describe('PuzzleSessionService - co-operative features', () => {
         'user-2',
         PuzzlePlayerRole.LEADER,
       );
-      expect(result.state.players['user-2'].role).toBe(
-        PuzzlePlayerRole.LEADER,
-      );
+      expect(result.state.players['user-2'].role).toBe(PuzzlePlayerRole.LEADER);
       expect(result.state.players['leader-1'].role).toBe(
         PuzzlePlayerRole.CONTRIBUTOR,
       );
@@ -284,9 +280,7 @@ describe('PuzzleSessionService - co-operative features', () => {
       sessionRepo.findOne.mockResolvedValue(
         makeSession({ requiredSolvedSteps: ['step-1'], minContributors: 1 }),
       );
-      useLiveState(
-        makeState({ players: { 'user-1': player('user-1') } }),
-      );
+      useLiveState(makeState({ players: { 'user-1': player('user-1') } }));
 
       const result = await service.submitSolution(
         {
@@ -320,9 +314,7 @@ describe('PuzzleSessionService - co-operative features', () => {
       sessionRepo.findOne.mockResolvedValue(
         makeSession({ requiredSolvedSteps: [] }),
       );
-      useLiveState(
-        makeState({ players: { 'user-1': player('user-1') } }),
-      );
+      useLiveState(makeState({ players: { 'user-1': player('user-1') } }));
 
       const result = await service.submitSolution(
         {
@@ -341,7 +333,10 @@ describe('PuzzleSessionService - co-operative features', () => {
 
     it('waits for a second contributor when the team requires one', async () => {
       sessionRepo.findOne.mockResolvedValue(
-        makeSession({ requiredSolvedSteps: ['step-1', 'step-2'], minContributors: 2 }),
+        makeSession({
+          requiredSolvedSteps: ['step-1', 'step-2'],
+          minContributors: 2,
+        }),
       );
       useLiveState(
         makeState({
@@ -470,15 +465,9 @@ describe('PuzzleSessionService - co-operative features', () => {
 
     it('shares a discovered hint with the whole team', async () => {
       sessionRepo.findOne.mockResolvedValue(makeSession());
-      useLiveState(
-        makeState({ players: { 'user-1': player('user-1') } }),
-      );
+      useLiveState(makeState({ players: { 'user-1': player('user-1') } }));
 
-      const state = await service.discoverHint(
-        'session-1',
-        'user-1',
-        'hint-7',
-      );
+      const state = await service.discoverHint('session-1', 'user-1', 'hint-7');
 
       expect(state.sharedProgress.discoveredHints).toContain('hint-7');
       expect(persistence.recordEvent).toHaveBeenCalledWith(
@@ -503,9 +492,7 @@ describe('PuzzleSessionService - co-operative features', () => {
           },
         }),
       );
-      playerService.getActivePlayers.mockResolvedValue([
-        player('user-2'),
-      ]);
+      playerService.getActivePlayers.mockResolvedValue([player('user-2')]);
       playerService.assignRole.mockResolvedValue(
         player('user-2', { role: PuzzlePlayerRole.LEADER }),
       );

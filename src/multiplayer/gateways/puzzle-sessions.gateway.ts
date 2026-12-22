@@ -9,7 +9,10 @@ import {
 } from '@nestjs/websockets';
 import { WsException } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { PuzzleSessionService } from '../services/puzzle-session.service';
+import {
+  PuzzleSessionSeatReleaseResult,
+  PuzzleSessionService,
+} from '../services/puzzle-session.service';
 import { JoinPuzzleSessionDto } from '../dto/join-puzzle-session.dto';
 import { SubmitSolutionDto } from '../dto/submit-solution.dto';
 import { UpdatePartialSolutionDto } from '../dto/update-solution.dto';
@@ -49,9 +52,12 @@ export class PuzzleSessionsGateway
 
     try {
       const state = await this.sessionService.disconnect(sessionId, userId);
-      this.server.to(this.room(sessionId)).emit('session:player-left', {
+      // The seat is held, not given up: tell the others the player dropped
+      // and how long they have to come back.
+      this.server.to(this.room(sessionId)).emit('session:player-disconnected', {
         userId,
         reason: 'disconnect',
+        seatHeldUntil: state.players[userId]?.seatHeldUntil ?? null,
         state,
       });
     } catch {
@@ -67,19 +73,66 @@ export class PuzzleSessionsGateway
     const userId = this.requireUser(client);
 
     try {
-      const state = await this.sessionService.join(dto.sessionId, userId);
+      const { state, rejoined } = await this.sessionService.connect(
+        dto.sessionId,
+        userId,
+      );
       client.data.sessionId = dto.sessionId;
       await client.join(this.room(dto.sessionId));
 
-      this.server.to(this.room(dto.sessionId)).emit('session:player-joined', {
-        userId,
-        state,
-      });
+      this.server
+        .to(this.room(dto.sessionId))
+        .emit(
+          rejoined ? 'session:player-reconnected' : 'session:player-joined',
+          {
+            userId,
+            state,
+          },
+        );
 
       return { event: 'session:state', data: state };
     } catch (error) {
       throw this.toWsException(error);
     }
+  }
+
+  /**
+   * Take back a seat held after a drop. Unlike session:join this never takes
+   * a fresh seat: it fails with RECONNECT_WINDOW_EXPIRED once the window ends.
+   */
+  @SubscribeMessage('session:rejoin')
+  async rejoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() dto: JoinPuzzleSessionDto,
+  ) {
+    const userId = this.requireUser(client);
+
+    try {
+      const state = await this.sessionService.reconnect(dto.sessionId, userId);
+      client.data.sessionId = dto.sessionId;
+      await client.join(this.room(dto.sessionId));
+
+      this.server
+        .to(this.room(dto.sessionId))
+        .emit('session:player-reconnected', { userId, state });
+
+      return { event: 'session:state', data: state };
+    } catch (error) {
+      throw this.toWsException(error);
+    }
+  }
+
+  /** Tell the room a dropped player's grace period ran out. */
+  notifySeatReleased(
+    sessionId: string,
+    result: PuzzleSessionSeatReleaseResult,
+  ) {
+    this.server?.to(this.room(sessionId)).emit('session:seat-released', {
+      userId: result.userId,
+      reason: 'reconnect-timeout',
+      promotedLeader: result.promotedLeader,
+      state: result.state,
+    });
   }
 
   @SubscribeMessage('session:leave')

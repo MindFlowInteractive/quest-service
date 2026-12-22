@@ -29,7 +29,11 @@ export class PuzzleSession {
    * Steps that must be solved for the team to win. When empty the session is
    * completed manually (legacy behaviour).
    */
-  @Column({ name: 'required_solved_steps', type: 'jsonb', default: () => "'[]'" })
+  @Column({
+    name: 'required_solved_steps',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
   requiredSolvedSteps: string[];
 
   /**
@@ -44,6 +48,13 @@ export class PuzzleSession {
    */
   @Column({ name: 'require_all_players', default: false })
   requireAllPlayers: boolean;
+
+  /**
+   * How long a dropped player's seat is held before it is released. Zero
+   * releases the seat as soon as the player disconnects.
+   */
+  @Column({ name: 'reconnect_grace_seconds', default: 60 })
+  reconnectGraceSeconds: number;
 
   @Column({ name: 'started_at', type: 'timestamptz', nullable: true })
   startedAt: Date | null;
