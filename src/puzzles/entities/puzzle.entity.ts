@@ -20,8 +20,17 @@ import { Tag } from './tag.entity';
 @Index(['isActive', 'publishedAt'])
 @Index(['createdBy'])
 export class Puzzle {
+  /**
+   * Archive status. When set, the puzzle is hidden from play, listings and
+   * search, but the row and everything linked to it (completions, ratings,
+   * stats) is kept. Restoring clears it.
+   */
   @Column({ type: 'timestamp with time zone', nullable: true })
-  archivedAt?: Date;
+  @Index()
+  archivedAt?: Date | null;
+
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  archivedBy?: string | null;
 
   @Column({ type: 'timestamp with time zone', nullable: true })
   restoredAt?: Date;

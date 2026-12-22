@@ -60,6 +60,9 @@ export interface PuzzleWithStats {
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
+  archivedAt?: Date | null;
+  archivedBy?: string | null;
+  isArchived?: boolean;
   progress?: any[];
   parentPuzzle?: any;
   childPuzzles?: any[];
@@ -528,7 +531,7 @@ export class PuzzlesService {
       // 3. Find similar puzzles
       const queryBuilder = this.puzzleRepository
         .createQueryBuilder('puzzle')
-        .where('puzzle.deletedAt IS NULL')
+        .where('puzzle.deletedAt IS NULL AND puzzle.archivedAt IS NULL')
         .andWhere('puzzle.publishedAt IS NOT NULL')
         .andWhere('puzzle.id NOT IN (:...playedIds)', {
           playedIds:
@@ -608,6 +611,7 @@ export class PuzzlesService {
             defaultValue: puzzle.description,
           },
         ),
+        isArchived: Boolean(puzzle.archivedAt),
         totalPlays: puzzle.attempts,
         uniquePlayers: 0,
         completionRate:
@@ -650,7 +654,10 @@ export class PuzzlesService {
   }
 
   /**
-   * Archive a puzzle: marks archivedAt, sets isActive=false, audits author/time, and soft-deletes.
+   * Archive a puzzle: marks archivedAt/archivedBy and sets isActive=false so
+   * it drops out of play, listings and search. Nothing is deleted (not even
+   * soft-deleted), so completions, ratings and stats that reference the
+   * puzzle stay readable. Use restore() to bring it back.
    */
   async archive(id: string, userId: string): Promise<PuzzleWithStats> {
     try {
@@ -667,6 +674,7 @@ export class PuzzlesService {
 
       const now = new Date();
       puzzle.archivedAt = now;
+      puzzle.archivedBy = userId;
       puzzle.isActive = false;
       puzzle.metadata = {
         ...puzzle.metadata,
@@ -676,7 +684,6 @@ export class PuzzlesService {
       };
 
       await this.puzzleRepository.save(puzzle);
-      await this.puzzleRepository.softDelete(id);
       this.logger.log(`Archived puzzle: ${id} by user: ${userId}`);
 
       const [enhancedPuzzle] = await this.enhanceWithStats([puzzle]);
@@ -728,6 +735,7 @@ export class PuzzlesService {
       const now = new Date();
       puzzle.deletedAt = null;
       puzzle.archivedAt = null;
+      puzzle.archivedBy = null;
       puzzle.isActive = true;
       puzzle.restoredAt = now;
       puzzle.restoredBy = userId;
@@ -758,6 +766,27 @@ export class PuzzlesService {
       );
       throw error;
     }
+  }
+
+  /**
+   * Admin view of a puzzle, archived or not. Unlike findOne() this skips the
+   * player visibility rules so an archived puzzle's completions and stats can
+   * still be read.
+   */
+  async findOneForAdmin(id: string): Promise<PuzzleWithStats> {
+    const puzzle = await this.puzzleRepository
+      .createQueryBuilder('puzzle')
+      .withDeleted()
+      .leftJoinAndSelect('puzzle.tagEntities', 'tag')
+      .where('puzzle.id = :id', { id })
+      .getOne();
+
+    if (!puzzle) {
+      throw new NotFoundException(`Puzzle with ID ${id} not found`);
+    }
+
+    const [enhancedPuzzle] = await this.enhanceWithStats([puzzle]);
+    return enhancedPuzzle;
   }
 
   /**

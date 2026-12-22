@@ -65,7 +65,7 @@ export class TagsService {
       .createQueryBuilder('tag')
       .innerJoin('tag.puzzles', 'puzzle')
       .where('puzzle.publishedAt >= :since', { since })
-      .andWhere('puzzle.deletedAt IS NULL')
+      .andWhere('puzzle.deletedAt IS NULL AND puzzle.archivedAt IS NULL')
       .select('tag.id', 'id')
       .addSelect('tag.name', 'name')
       .addSelect('COUNT(DISTINCT puzzle.id)', 'usageCount')

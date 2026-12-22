@@ -43,6 +43,10 @@ import {
   SubmissionHistoryDto,
 } from './dto/submission-result.dto';
 import { AttachTagsDto } from './dto/tag.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { UserRole } from '../auth/constants';
 
 @Controller('puzzles')
 @UseInterceptors(ClassSerializerInterceptor)
@@ -72,7 +76,12 @@ export class PuzzlesController {
     this.logger.log(
       `Searching puzzles with filters: ${JSON.stringify(searchDto)}`,
     );
-    return await this.puzzlesService.findAll(searchDto);
+    // Players never see archived puzzles. Admins can list them through
+    // GET /admin/puzzles?isArchived=true.
+    return await this.puzzlesService.findAll({
+      ...searchDto,
+      isArchived: undefined,
+    });
   }
 
   @Get('analytics')
@@ -83,12 +92,15 @@ export class PuzzlesController {
   }
 
   @Patch('bulk')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   async bulkUpdate(
     @Body('puzzleIds', new ParseArrayPipe({ items: String }))
     puzzleIds: string[],
     @Body('bulkUpdate') bulkUpdateDto: BulkUpdateDto,
+    @Req() req: any,
   ) {
-    const userId = 'temp-user-id'; // TODO: Get from auth
+    const userId = req.user.id;
     this.logger.log(
       `Bulk updating ${puzzleIds.length} puzzles with action: ${bulkUpdateDto.action}`,
     );
@@ -158,21 +170,25 @@ export class PuzzlesController {
   }
 
   @Post(':id/archive')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   async archive(
     @Param('id', ParseUUIDPipe) id: string,
     @Req() req: any,
   ): Promise<PuzzleWithStats> {
-    const userId = req.user?.id ?? 'temp-user-id';
+    const userId = req.user.id;
     this.logger.log(`Archiving puzzle: ${id} by user: ${userId}`);
     return await this.puzzlesService.archive(id, userId);
   }
 
   @Post(':id/restore')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   async restore(
     @Param('id', ParseUUIDPipe) id: string,
     @Req() req: any,
   ): Promise<PuzzleWithStats> {
-    const userId = req.user?.id ?? 'temp-user-id';
+    const userId = req.user.id;
     this.logger.log(`Restoring puzzle: ${id} by user: ${userId}`);
     return await this.puzzlesService.restore(id, userId);
   }
