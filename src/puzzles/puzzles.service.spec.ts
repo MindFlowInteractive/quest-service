@@ -134,15 +134,46 @@ describe('PuzzlesService', () => {
       expect(puzzleRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({
           archivedAt: expect.any(Date),
+          archivedBy: 'admin-user-1',
           isActive: false,
           metadata: expect.objectContaining({
             archivedBy: 'admin-user-1',
           }),
         }),
       );
-      expect(puzzleRepository.softDelete).toHaveBeenCalledWith('puzzle-123');
       expect(result.id).toBe('puzzle-123');
       expect(result.isActive).toBe(false);
+      expect(result.isArchived).toBe(true);
+    });
+
+    it('does not delete or soft-delete anything', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce({
+        ...validPuzzle,
+        deletedAt: null,
+        archivedAt: null,
+      });
+
+      await service.archive('puzzle-123', 'admin-user-1');
+
+      expect(puzzleRepository.softDelete).not.toHaveBeenCalled();
+      expect(puzzleRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ deletedAt: null }),
+      );
+    });
+
+    it('keeps completions and stats on the archived puzzle', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce({
+        ...validPuzzle,
+        deletedAt: null,
+        archivedAt: null,
+      });
+
+      const result = await service.archive('puzzle-123', 'admin-user-1');
+
+      expect(result.attempts).toBe(10);
+      expect(result.completions).toBe(8);
+      expect(result.completionRate).toBe(80);
+      expect(result.averageRating).toBe(4.5);
     });
 
     it('should throw NotFoundException if puzzle does not exist or is already archived', async () => {
@@ -151,6 +182,65 @@ describe('PuzzlesService', () => {
       await expect(
         service.archive('missing-id', 'admin-user-1'),
       ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('hiding archived puzzles from players', () => {
+    it('excludes archived puzzles from listing and search by default', async () => {
+      await service.findAll({ search: 'logic' } as any);
+
+      expect(mockQueryBuilder.where).toHaveBeenCalledWith(
+        'puzzle.deletedAt IS NULL AND puzzle.archivedAt IS NULL',
+      );
+      expect(mockQueryBuilder.withDeleted).not.toHaveBeenCalled();
+    });
+
+    it('hides an archived puzzle from findOne', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce(null);
+
+      await expect(service.findOne('puzzle-123')).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(mockQueryBuilder.andWhere).toHaveBeenCalledWith(
+        'puzzle.deletedAt IS NULL AND puzzle.archivedAt IS NULL',
+      );
+    });
+
+    it('marks live puzzles as not archived', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce({
+        ...validPuzzle,
+        publishedAt: new Date(),
+        archivedAt: null,
+      });
+
+      const result = await service.findOne('puzzle-123');
+
+      expect(result.isArchived).toBe(false);
+    });
+  });
+
+  describe('findOneForAdmin', () => {
+    it('returns an archived puzzle with its stats', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce({
+        ...validPuzzle,
+        archivedAt: new Date(),
+        archivedBy: 'admin-user-1',
+        publishedAt: null,
+      });
+
+      const result = await service.findOneForAdmin('puzzle-123');
+
+      expect(result.isArchived).toBe(true);
+      expect(result.completions).toBe(8);
+      expect(result.completionRate).toBe(80);
+    });
+
+    it('throws NotFoundException when the puzzle does not exist', async () => {
+      mockQueryBuilder.getOne.mockResolvedValueOnce(null);
+
+      await expect(service.findOneForAdmin('missing-id')).rejects.toThrow(
+        NotFoundException,
+      );
     });
   });
 

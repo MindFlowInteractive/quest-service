@@ -92,7 +92,8 @@ export class SolutionSubmissionService {
 
     // 3. Load puzzle
     const puzzle = await this.puzzleRepo.findOne({ where: { id: puzzleId } });
-    if (!puzzle) {
+    // Archived puzzles are out of play: treat them as missing for players.
+    if (!puzzle || puzzle.archivedAt) {
       throw new NotFoundException(`Puzzle ${puzzleId} not found`);
     }
 

@@ -100,6 +100,12 @@ export class AdminPuzzlesController {
     });
   }
 
+  /** Read any puzzle, archived included, with its completions and stats. */
+  @Get(':id')
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    return await this.puzzlesService.findOneForAdmin(id);
+  }
+
   @Post(':id/archive')
   async archive(
     @Param('id', ParseUUIDPipe) id: string,
