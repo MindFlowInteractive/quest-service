@@ -11,6 +11,8 @@ export interface PuzzleSessionPlayerState {
   role: PuzzlePlayerRole;
   contributions: number;
   contributionPoints: number;
+  /** ISO time the held seat is released, while the player is disconnected. */
+  seatHeldUntil?: string | null;
 }
 
 export interface PartialSolutionState {

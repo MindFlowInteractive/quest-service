@@ -63,4 +63,15 @@ export class PuzzleSessionPlayer {
 
   @Column({ name: 'left_at', type: 'timestamptz', nullable: true })
   leftAt: Date | null;
+
+  /** When the player's connection dropped. Cleared on reconnect. */
+  @Column({ name: 'disconnected_at', type: 'timestamptz', nullable: true })
+  disconnectedAt: Date | null;
+
+  /**
+   * End of the reconnect grace period. While this is in the future the seat
+   * stays reserved and the player can rejoin with their progress intact.
+   */
+  @Column({ name: 'seat_held_until', type: 'timestamptz', nullable: true })
+  seatHeldUntil: Date | null;
 }

@@ -46,4 +46,14 @@ export class CreatePuzzleSessionDto {
   @IsOptional()
   @IsBoolean()
   requireAllPlayers?: boolean;
+
+  /**
+   * Seconds a dropped player's seat is held so they can rejoin. Defaults to
+   * PUZZLE_SESSION_RECONNECT_GRACE_SECONDS (60 when unset).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(600)
+  reconnectGraceSeconds?: number;
 }

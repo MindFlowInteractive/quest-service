@@ -29,6 +29,8 @@ export class PuzzleSessionPlayerService {
       existing.status = PuzzlePlayerStatus.CONNECTED;
       existing.lastSeenAt = new Date();
       existing.leftAt = null;
+      existing.disconnectedAt = null;
+      existing.seatHeldUntil = null;
       return this.repository.save(existing);
     }
 
@@ -46,6 +48,8 @@ export class PuzzleSessionPlayerService {
           joinedAt: new Date(),
           lastSeenAt: new Date(),
           leftAt: null,
+          disconnectedAt: null,
+          seatHeldUntil: null,
         }),
       );
     } catch {
@@ -58,13 +62,27 @@ export class PuzzleSessionPlayerService {
     player.status = PuzzlePlayerStatus.LEFT;
     player.leftAt = new Date();
     player.lastSeenAt = new Date();
+    player.disconnectedAt = null;
+    player.seatHeldUntil = null;
     return this.repository.save(player);
   }
 
-  async disconnect(sessionId: string, userId: string) {
+  /**
+   * Mark a player as dropped and hold their seat until `seatHeldUntil`.
+   * Score, progress, role and contributions are left untouched so a rejoin
+   * within the window picks up where the player left off.
+   */
+  async disconnect(
+    sessionId: string,
+    userId: string,
+    seatHeldUntil: Date | null = null,
+  ) {
     const player = await this.find(sessionId, userId);
+    const now = new Date();
     player.status = PuzzlePlayerStatus.DISCONNECTED;
-    player.lastSeenAt = new Date();
+    player.lastSeenAt = now;
+    player.disconnectedAt = now;
+    player.seatHeldUntil = seatHeldUntil;
     return this.repository.save(player);
   }
 
@@ -72,6 +90,38 @@ export class PuzzleSessionPlayerService {
     const player = await this.find(sessionId, userId);
     player.status = PuzzlePlayerStatus.CONNECTED;
     player.lastSeenAt = new Date();
+    player.disconnectedAt = null;
+    player.seatHeldUntil = null;
+    return this.repository.save(player);
+  }
+
+  async findPlayer(sessionId: string, userId: string) {
+    return this.repository.findOne({ where: { sessionId, userId } });
+  }
+
+  /**
+   * Give up a dropped player's seat once their grace period has ended. The
+   * player becomes LEFT, which frees the slot for someone else. Returns null
+   * when there is nothing to release: the player reconnected, left, or their
+   * window has not ended yet.
+   */
+  async releaseSeat(sessionId: string, userId: string, now = new Date()) {
+    const player = await this.repository.findOne({
+      where: { sessionId, userId },
+    });
+    if (!player || player.status !== PuzzlePlayerStatus.DISCONNECTED) {
+      return null;
+    }
+    if (
+      player.seatHeldUntil &&
+      player.seatHeldUntil.getTime() > now.getTime()
+    ) {
+      return null;
+    }
+
+    player.status = PuzzlePlayerStatus.LEFT;
+    player.leftAt = now;
+    player.seatHeldUntil = null;
     return this.repository.save(player);
   }
 
@@ -95,11 +145,7 @@ export class PuzzleSessionPlayerService {
    * Assign a co-operative role. Leadership transfer is handled by the session
    * service, which demotes the previous leader first.
    */
-  async assignRole(
-    sessionId: string,
-    userId: string,
-    role: PuzzlePlayerRole,
-  ) {
+  async assignRole(sessionId: string, userId: string, role: PuzzlePlayerRole) {
     const player = await this.find(sessionId, userId);
     player.role = role;
     player.lastSeenAt = new Date();
@@ -121,11 +167,7 @@ export class PuzzleSessionPlayerService {
    * contribution points weight them (a correct step is worth more than a
    * partial edit) and are what the team leaderboard sorts by.
    */
-  async recordContribution(
-    sessionId: string,
-    userId: string,
-    points = 10,
-  ) {
+  async recordContribution(sessionId: string, userId: string, points = 10) {
     const player = await this.find(sessionId, userId);
     player.contributions = (player.contributions ?? 0) + 1;
     player.contributionPoints =
